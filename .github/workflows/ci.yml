@@ -1,0 +1,259 @@
+name: CI
+
+# One flow for every change: the checks the git hooks run, then the deploys
+# on main.
+on:
+  # Edited: a pull request's new title is checked again (GIT-2), by the
+  # pull-request job alone; a new base, which changes the code checked, by
+  # every job.
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+  push:
+    branches: [main]
+
+# pipefail, so that a command piped into tee still fails its step.
+defaults:
+  run:
+    shell: bash
+
+# Four groups of jobs, run one after the other (CI-1): setup, check, deploy
+# and cleanup. Each part's lint, test and build is a check of its own, named
+# after its recipe (TOOL-2). On a pull request, the checks of the parts it
+# doesn't change are skipped; a push to main checks and deploys everything.
+# The ci job sums the run up: it is the check main requires.
+#
+# A push to a pull request cancels its previous run; an edit that keeps the
+# base runs in a group of its own, so it never cancels a running check. On
+# main each run has its own group, and deploys share one that never cancels.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('{0}-{1}', github.ref, github.event.action == 'edited' && !github.event.changes.base) || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  # ─── 1. Setup ───
+
+  # The parts a pull request changes: each output is 'true' when the part's
+  # checks must run, always on a push. A change to a file every part reads
+  # runs them all. Skipped on an edit that keeps the base, which changes no
+  # code, and so are the checks.
+  changes:
+    name: 🔎 find changed parts
+    if: ${{ !(github.event.action == 'edited' && !github.event.changes.base) }}
+    # Lists the pull request's files through the GitHub API.
+    permissions:
+      pull-requests: read
+    runs-on: ubuntu-latest
+    outputs:
+      # rules/ checks the whole repository: its jobs always run.
+      rules: ${{ true }}
+      api: ${{ github.event_name == 'push' || steps.filter.outputs.api == 'true' }}
+      web: ${{ github.event_name == 'push' || steps.filter.outputs.web == 'true' }}
+    steps:
+      - id: filter
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@v4
+        with:
+          filters: |
+            root: &root [mise.toml, justfile, lefthook.yml, .github/workflows/ci.yml]
+            api: [*root, api/**]
+            web: [*root, web/**]
+
+  # ─── 2. Check, once the setup is done ───
+
+  lint-api:
+    name: 🧹 lint api
+    needs: [changes]
+    if: needs.changes.outputs.api == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: just
+      - id: run
+        run: just api::lint 2>&1 | tee "$RUNNER_TEMP/out"
+      - if: always()
+        run: echo "### ${{ steps.run.outcome == 'success' && '✅' || '❌' }} lint api" >> "$GITHUB_STEP_SUMMARY"
+
+  test-api:
+    name: 🧪 test api
+    needs: [changes]
+    if: needs.changes.outputs.api == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: just
+      - id: run
+        run: just api::test 2>&1 | tee "$RUNNER_TEMP/out"
+      - if: always()
+        run: echo "### ${{ steps.run.outcome == 'success' && '✅' || '❌' }} test api" >> "$GITHUB_STEP_SUMMARY"
+
+  build-api:
+    name: 📦 build api
+    needs: [changes]
+    if: needs.changes.outputs.api == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: just
+      - id: run
+        run: just api::build 2>&1 | tee "$RUNNER_TEMP/out"
+      - if: always()
+        run: echo "### ${{ steps.run.outcome == 'success' && '✅' || '❌' }} build api" >> "$GITHUB_STEP_SUMMARY"
+
+  lint-web:
+    name: 🧹 lint web
+    needs: [changes]
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: just
+      - id: run
+        run: just web::lint 2>&1 | tee "$RUNNER_TEMP/out"
+      - if: always()
+        run: echo "### ${{ steps.run.outcome == 'success' && '✅' || '❌' }} lint web" >> "$GITHUB_STEP_SUMMARY"
+
+  test-web:
+    name: 🧪 test web
+    needs: [changes]
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: just
+      - id: run
+        run: just web::test 2>&1 | tee "$RUNNER_TEMP/out"
+      - if: always()
+        run: echo "### ${{ steps.run.outcome == 'success' && '✅' || '❌' }} test web" >> "$GITHUB_STEP_SUMMARY"
+
+  build-web:
+    name: 📦 build web
+    needs: [changes]
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: just
+      - id: run
+        run: just web::build 2>&1 | tee "$RUNNER_TEMP/out"
+      - if: always()
+        run: echo "### ${{ steps.run.outcome == 'success' && '✅' || '❌' }} build web" >> "$GITHUB_STEP_SUMMARY"
+
+  lint-rules:
+    name: 🧹 lint rules
+    needs: [changes]
+    if: needs.changes.outputs.rules == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: just jq yq lefthook
+      - id: run
+        run: just rules::lint 2>&1 | tee "$RUNNER_TEMP/out"
+      - if: always()
+        run: echo "### ${{ steps.run.outcome == 'success' && '✅' || '❌' }} lint rules" >> "$GITHUB_STEP_SUMMARY"
+
+  test-rules:
+    name: 🧪 test rules
+    needs: [changes]
+    if: needs.changes.outputs.rules == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: just jq yq lefthook
+      - id: run
+        run: just rules::test 2>&1 | tee "$RUNNER_TEMP/out"
+      - if: always()
+        run: echo "### ${{ steps.run.outcome == 'success' && '✅' || '❌' }} test rules" >> "$GITHUB_STEP_SUMMARY"
+
+  build-rules:
+    name: 📦 build rules
+    needs: [changes]
+    if: needs.changes.outputs.rules == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: just jq yq lefthook
+      - id: run
+        run: just rules::build 2>&1 | tee "$RUNNER_TEMP/out"
+      - if: always()
+        run: echo "### ${{ steps.run.outcome == 'success' && '✅' || '❌' }} build rules" >> "$GITHUB_STEP_SUMMARY"
+
+  # The pull request's branch and title (GIT-1, GIT-2), read from the event's
+  # file. A push has no pull request, and passes. It runs whatever the setup's
+  # outcome, so that it also runs on an edit that skips the setup.
+  pull-request:
+    name: 🔖 check pull-request
+    needs: [changes]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: just jq yq lefthook
+      - id: run
+        run: just rules::lint GIT-1 GIT-2 2>&1 | tee "$RUNNER_TEMP/out"
+      # The title and branch go through the environment, never into the
+      # script, which they could inject into.
+      - if: always()
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          BRANCH: ${{ github.head_ref }}
+        run: |
+          {
+            echo "### ${{ steps.run.outcome == 'success' && '✅ Branch and title follow GIT-1 and GIT-2' || '❌ Branch or title breaks GIT-1 or GIT-2' }}"
+            if [ -n "$BRANCH" ]; then echo "- Branch: \`$BRANCH\`"; echo "- Title: $TITLE"; fi
+            if [ "${{ steps.run.outcome }}" != success ]; then echo; echo '```'; cat "$RUNNER_TEMP/out"; echo '```'; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ─── 3. Deploy, on main, once every check passed ───
+
+  # Never cancelled by a newer run, which waits for it. A deploy cancelled by
+  # hand halfway is finished by rerunning it: each part's deploy can be run
+  # again.
+  deploy:
+    name: 🚀 deploy
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: ["lint-api", "test-api", "build-api", "lint-web", "test-web", "build-web", "lint-rules", "test-rules", "build-rules", "pull-request"]
+    concurrency:
+      group: ${{ github.workflow }}-deploy
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: just
+      - run: just deploy
+
+  # ─── 4. Cleanup, once everything else is done ───
+
+  # The one job that sums the run up, and the check main requires (see
+  # `just bootstrap`): it fails when a job failed or was cancelled. A job
+  # skipped, for a part the pull request doesn't change, on an edit that
+  # keeps the base, or a deploy off main, passes.
+  ci:
+    name: ✅ ci
+    needs: ["changes", "lint-api", "test-api", "build-api", "lint-web", "test-web", "build-web", "lint-rules", "test-rules", "build-rules", "pull-request", "deploy"]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1

@@ -1,0 +1,159 @@
+mod api
+mod web
+mod rules
+
+github_repo := "christophe-dufour/template-ci-test"
+visibility := "private"
+
+# GitHub Issues are on only when they are the tracker, so work is tracked in one place
+github_issues := "false"
+
+# The GitHub apps every repository is added to, by their slug
+github_apps := "renovate"
+
+# List the recipes
+default:
+    @just --list --list-submodules
+
+# Install the pinned tools and the git hooks, then set up every part
+setup: && api::setup web::setup rules::setup
+    @mise install --quiet
+    @if git rev-parse --git-dir > /dev/null 2>&1 && ! mise exec -- lefthook check-install > /dev/null 2>&1; then mise exec -- lefthook install; fi
+
+# Check that this machine provides what the repository needs from it
+doctor:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    failed=0
+    # check <what> <how to fix it> <command…>
+    check() {
+        local what="$1" fix="$2"
+        shift 2
+        if "$@" > /dev/null 2>&1; then
+            echo "✓ $what"
+        else
+            echo "✗ $what: $fix"
+            failed=1
+        fi
+    }
+    age_key="${SOPS_AGE_KEY_FILE:-$HOME/Library/Application Support/sops/age/keys.txt}"
+    check git "install git" command -v git
+    check mise "install mise (https://mise.jdx.dev)" command -v mise
+    check direnv "install direnv and hook it into your shell (https://direnv.net)" command -v direnv
+    check "gh, signed in" "run \`gh auth login\`" gh auth status
+    check "age key in $age_key" "create it with \`age-keygen -o '$age_key'\`, or set SOPS_AGE_KEY_FILE" age-keygen -y "$age_key"
+    check "mise tools installed" "run \`just setup\`" test -z "$(mise ls --no-global --missing 2> /dev/null)"
+    check "git hooks installed" "run \`just setup\`" mise exec -- lefthook check-install
+    exit $failed
+
+# Format every part
+fmt: api::fmt web::fmt rules::fmt
+
+# Lint every part
+lint: api::lint web::lint rules::lint
+
+# Test every part
+test: api::test web::test rules::test
+
+# Build every part
+build: api::build web::build rules::build
+
+# Lint, then test
+check: lint test
+
+# Deploy every part that deploys
+deploy: api::deploy web::deploy
+
+# Create the GitHub repository and set it up; safe to run again
+bootstrap:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    repo={{ quote(github_repo) }}
+
+    # A git repository on main
+    git rev-parse --git-dir > /dev/null 2>&1 || git init --quiet --initial-branch main
+
+    # The GitHub repository, as origin
+    if ! gh repo view "$repo" > /dev/null 2>&1; then
+        gh repo create "$repo" --{{ visibility }} --source . --remote origin
+    elif ! git remote get-url origin > /dev/null 2>&1; then
+        git remote add origin "git@github.com:$repo.git"
+    fi
+
+    # The CI's age key: its private part in the SOPS_AGE_KEY secret, its public
+    # part beside the owner's in .sops.yaml
+    if ! gh secret list --repo "$repo" --json name --jq '.[].name' | grep -qx SOPS_AGE_KEY; then
+        owner=$(age-keygen -y "${SOPS_AGE_KEY_FILE:-$HOME/Library/Application Support/sops/age/keys.txt}" | head -n 1)
+        ci_key=$(age-keygen 2> /dev/null)
+        ci=$(age-keygen -y <<< "$ci_key")
+        grep -v '^#' <<< "$ci_key" | gh secret set SOPS_AGE_KEY --repo "$repo"
+        cat > .sops.yaml <<EOF
+    # Key aliases: each key is defined once here and referenced in the creation
+    # rules. To add a recipient: add it here, then to the relevant rules, then
+    # run \`sops updatekeys <file>\` on each file the rules match.
+    _keys:
+      - &owner $owner # owner
+      - &github_actions $ci # GitHub Actions, SOPS_AGE_KEY secret
+
+    creation_rules: []
+    EOF
+        echo "Set the SOPS_AGE_KEY secret and wrote .sops.yaml"
+    fi
+
+    # The first commit, pushed to main; later changes go through pull requests
+    if ! git rev-parse --quiet --verify HEAD > /dev/null; then
+        git add --all
+        git commit --quiet --message "Generate from template"
+    elif [ -n "$(git status --porcelain .sops.yaml)" ]; then
+        echo "! .sops.yaml is not committed: commit it through a pull request"
+    fi
+    git ls-remote --exit-code --heads origin main > /dev/null || git push --quiet --set-upstream origin main
+
+    # Squash merges only, titled after the pull request; merged branches deleted
+    gh api --method PATCH "repos/$repo" --silent \
+        -F allow_squash_merge=true -F allow_merge_commit=false -F allow_rebase_merge=false \
+        -f squash_merge_commit_title=PR_TITLE -f squash_merge_commit_message=PR_BODY \
+        -F delete_branch_on_merge=true -F allow_auto_merge=true \
+        -F has_issues={{ github_issues }}
+
+    # main changes only through pull requests whose ci check passes
+    if ! gh api "repos/$repo/rulesets" --jq '.[].name' 2> /dev/null | grep -qx main; then
+        gh api --method POST "repos/$repo/rulesets" --silent --input - <<'EOF' 2> /dev/null \
+            || echo "! Could not add the main ruleset: private repositories need GitHub Pro for it"
+    {
+      "name": "main",
+      "target": "branch",
+      "enforcement": "active",
+      "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": [] } },
+      "rules": [
+        { "type": "deletion" },
+        { "type": "non_fast_forward" },
+        {
+          "type": "pull_request",
+          "parameters": {
+            "required_approving_review_count": 0,
+            "dismiss_stale_reviews_on_push": false,
+            "require_code_owner_review": false,
+            "require_last_push_approval": false,
+            "required_review_thread_resolution": false
+          }
+        },
+        {
+          "type": "required_status_checks",
+          "parameters": {
+            "strict_required_status_checks_policy": false,
+            "required_status_checks": [{ "context": "✅ ci" }]
+          }
+        }
+      ]
+    }
+    EOF
+    fi
+
+    # Adding a repository to a GitHub app needs the browser
+    for app in {{ github_apps }}; do
+        echo "Add $repo to the $app app unless done: https://github.com/apps/$app/installations/new"
+    done
+
+    mise exec -- lefthook install
+    direnv allow .

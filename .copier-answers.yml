@@ -1,0 +1,13 @@
+# Written by copier: run `copier update` to bring in template changes, never edit by hand
+_commit: 2c4b386
+_src_path: gh:christophe-dufour/template
+ci_runner: ubuntu-latest
+github_owner: christophe-dufour
+parts:
+- api
+- web
+project_name: template-ci-test
+taisk_space: TST
+taisk_workspace: example
+tracker: taisk
+visibility: private

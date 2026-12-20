@@ -1,0 +1,21 @@
+# The repository's rules: each rule of .claude/rules/ has a folder here, with
+# a check proven by good and bad fixtures, or the reason it has none (see run).
+# The checks call the tools pinned in mise.toml, through mise.
+
+# Set up this part
+setup:
+
+# Format this part
+fmt:
+
+# Check the repository against every rule, or those given, and the git hooks' config
+lint *ids:
+    @mise exec -- ./run lint {{ ids }}
+    @cd .. && mise exec -- lefthook validate > /dev/null
+
+# Prove every rule's check against its fixtures
+test:
+    @mise exec -- ./run test
+
+# Build this part
+build:

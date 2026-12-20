@@ -1,0 +1,8 @@
+# Key aliases: each key is defined once here and referenced in the creation
+# rules. To add a recipient: add it here, then to the relevant rules, then
+# run `sops updatekeys <file>` on each file the rules match.
+_keys:
+  - &owner age19vw2cwpgrw8hvdxawlyyp3vceyu037puyff0ntrxyst7rrcdeeus6qqrzp # owner
+  - &github_actions age1j9fkzr8m0mlfmkwqaw80u0kt8a3jj87klcdngqefal6qtjgu7pgs4p2fdd # GitHub Actions, SOPS_AGE_KEY secret
+
+creation_rules: []
