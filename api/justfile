@@ -9,6 +9,7 @@ fmt:
 
 # Lint this part
 lint:
+    false
 
 # Test this part
 test:
